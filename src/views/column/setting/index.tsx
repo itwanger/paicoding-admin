@@ -99,6 +99,8 @@ const defaultSearchForm = {
 	column: ""
 };
 
+const INTRODUCTION_MAX_LENGTH = 500;
+
 const normalizeUrlSlug = (value?: string) =>
 	String(value || "")
 		.trim()
@@ -538,11 +540,20 @@ const Column: FC<IProps> = props => {
 					}}
 				/>
 			</Form.Item>
-			<Form.Item label="简介" name="introduction" rules={[{ required: true, message: "请输入简介!" }]}>
+			<Form.Item
+				label="简介"
+				name="introduction"
+				rules={[
+					{ required: true, message: "请输入简介!" },
+					{ max: INTRODUCTION_MAX_LENGTH, message: `简介不能超过${INTRODUCTION_MAX_LENGTH}个字符!` }
+				]}
+			>
 				<TextArea
 					allowClear
+					showCount
+					maxLength={INTRODUCTION_MAX_LENGTH}
 					// 行数
-					rows={3}
+					rows={5}
 					onChange={e => {
 						handleChange({ introduction: e.target.value });
 					}}

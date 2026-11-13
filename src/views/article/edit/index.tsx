@@ -26,6 +26,8 @@ import { baseDomain, getCompleteUrl, localGet, localRemove, localSet } from "@/u
 import DebounceSelect from "@/views/article/components/debounceselect/index";
 import ImgUpload from "@/views/column/setting/components/imgupload";
 import Search from "./search";
+import { ArticleEdition, listArticleEditions, getArticleEdition, saveArticleEdition, defaultArticleEdition, withdrawArticleEdition } from "@/api/modules/articleEdition";
+import { EditionFields, EditionToolbar, EditionPublication, emptyPublication } from "./EditionControls";
 
 import "bytemd/dist/index.css";
 import "./index.scss";
@@ -430,6 +432,23 @@ const getApiErrorMessage = (error: any, fallback: string) => {
 
 const ArticleEdit: FC<IProps> = props => {
 	const [formRef] = Form.useForm();
+    const lockedIdentityRef = useRef<{ urlSlug?: string; status?: number; articleType?: number }>({});
+    const [editions, setEditions] = useState<ArticleEdition[]>([]);
+    const [selectedEditionId, setSelectedEditionId] = useState<string>();
+    const [currentEditionId, setCurrentEditionId] = useState<string>();
+    const legacyDetailIdRef = useRef<string>();
+    const [publication, setPublication] = useState<EditionPublication>(emptyPublication);
+    const [editionBusy, setEditionBusy] = useState(false);
+    const editionLoadedRef = useRef(false);
+    const selectedEdition = editions.find(e => e.id === selectedEditionId);
+    const protectIdentity = (values: MapItem) => {
+        const locked = lockedIdentityRef.current;
+        const next = { ...values };
+        if (locked.urlSlug && Object.prototype.hasOwnProperty.call(next, "urlSlug")) next.urlSlug = locked.urlSlug;
+        if (locked.status != null && Object.prototype.hasOwnProperty.call(next, "status")) next.status = String(locked.status);
+        return next;
+    };
+    const setProtectedFields = (values: MapItem) => formRef.setFieldsValue(protectIdentity(values));
 	const selectedReadType = Form.useWatch("readType", formRef) ?? defaultInitForm.readType;
 	const selectedPayWay = Form.useWatch("payWay", formRef) ?? defaultInitForm.payWay;
 
@@ -617,8 +636,8 @@ const ArticleEdit: FC<IProps> = props => {
 
 	// 自动保存 Key
 	const draftKey = useMemo(() => {
-		return articleId ? `ARTICLE_DRAFT_${articleId}` : "ARTICLE_DRAFT_NEW";
-	}, [articleId]);
+		return articleId ? `ARTICLE_DRAFT_${articleId}_${publication.mode === "NEW_EDITION" ? "NEW_EDITION" : selectedEditionId ? `EDITION_${selectedEditionId}` : "LEGACY"}` : "ARTICLE_DRAFT_NEW";
+	}, [articleId, selectedEditionId, publication.mode]);
 
 	const buildDraftSignature = (data: MapItem) => {
 		const normalize = (value: any): any => {
@@ -674,7 +693,7 @@ const ArticleEdit: FC<IProps> = props => {
 
 	// 监听变化并触发自动保存
 	useEffect(() => {
-		if (isSavingArticleRef.current) return;
+		if (isSavingArticleRef.current || (articleId && !editionLoadedRef.current)) return;
 
 		const currentFormValues = formRef.getFieldsValue();
 		const draftData = {
@@ -753,7 +772,7 @@ const ArticleEdit: FC<IProps> = props => {
 					hasDraftChangesRef.current = true;
 					setContent(draft.content);
 					setForm(prev => ({ ...prev, ...draft }));
-					formRef.setFieldsValue(draft);
+					setProtectedFields(draft);
 					if (draft.cover) {
 						let coverUrl = getCompleteUrl(draft.cover);
 						setCoverList([
@@ -784,6 +803,7 @@ const ArticleEdit: FC<IProps> = props => {
 	}, []);
 
 	const handleChange = (item: MapItem, markDraftChanged = true) => {
+        if (markDraftChanged) item = protectIdentity(item);
 		if (markDraftChanged) {
 			hasDraftChangesRef.current = true;
 		}
@@ -803,7 +823,7 @@ const ArticleEdit: FC<IProps> = props => {
 
 	const handleFormRefChange = (item: MapItem) => {
 		// 当自定义组件更新时，对 formRef 也进行更新
-		formRef.setFieldsValue({ ...item });
+		setProtectedFields({ ...item });
 		handleChange(item);
 	};
 
@@ -831,6 +851,7 @@ const ArticleEdit: FC<IProps> = props => {
 	};
 
 	const handleGenerateUrlSlug = async (source?: { title?: string; shortTitle?: string }, silent = false) => {
+        if (lockedIdentityRef.current.urlSlug) return lockedIdentityRef.current.urlSlug;
 		const values = source || formRef.getFieldsValue(["title", "shortTitle"]);
 		const title = values.title?.trim();
 		const shortTitle = values.shortTitle?.trim();
@@ -847,7 +868,7 @@ const ArticleEdit: FC<IProps> = props => {
 				if (!silent) message.warning("没有生成可用的语义 URL");
 				return "";
 			}
-			formRef.setFieldsValue({ urlSlug });
+			setProtectedFields({ urlSlug });
 			handleChange({ urlSlug });
 			if (!silent) message.success("语义 URL 生成成功");
 			return urlSlug;
@@ -1812,7 +1833,7 @@ const ArticleEdit: FC<IProps> = props => {
 						value: t.tag
 					}));
 				}
-				formRef.setFieldsValue(formValues);
+				setProtectedFields(formValues);
 
 				message.success({
 					content: shouldImport === "append" ? "Markdown 已追加到末尾" : "Markdown 已导入",
@@ -2581,7 +2602,7 @@ const ArticleEdit: FC<IProps> = props => {
 							? { content: markdown, shortTitle: articleTitle, urlSlug: generatedSlug }
 							: { content: markdown, shortTitle: articleTitle };
 						handleChange(updateData);
-						formRef.setFieldsValue(updateData);
+						setProtectedFields(updateData);
 					} else {
 						handleChange({ content: markdown });
 					}
@@ -2679,7 +2700,7 @@ const ArticleEdit: FC<IProps> = props => {
 						const firstTag = tagResult.list[0];
 						updateData.tagIds = [firstTag.tagId];
 						// 同步回填到 DebounceSelect（它在 Form 中受控）
-						formRef.setFieldsValue({
+						setProtectedFields({
 							tagName: [
 								{
 									key: firstTag.tagId,
@@ -2697,7 +2718,7 @@ const ArticleEdit: FC<IProps> = props => {
 				// 5. 执行回填
 				updateProgress("apply", "正在回填文章信息", 2);
 				handleChange(updateData);
-				formRef.setFieldsValue({
+				setProtectedFields({
 					title,
 					summary: description,
 					urlSlug: updateData.urlSlug,
@@ -2724,10 +2745,11 @@ const ArticleEdit: FC<IProps> = props => {
 	};
 
 	// 编辑或者新增时提交数据到服务器端
-	const handleSubmit = async () => {
+	const handleSubmit = async (saveDraft = false) => {
+        if (isSavingArticleRef.current || editionBusy) return;
 		// 又 from 中获取数据，需要转换格式的数据
 		const { articleId, cover, tagIds, shortTitle } = form;
-		const latestContent = contentRef.current || form.content;
+		const latestContent = contentRef.current;
 		console.log("handleSubmit 时看看form的值", form);
 		// content 为空的时候，提示用户
 		if (!latestContent) {
@@ -2766,7 +2788,7 @@ const ArticleEdit: FC<IProps> = props => {
 			shortTitle: shortTitle,
 			urlSlug,
 			// 确定的参数
-			articleType: "BLOG",
+			articleType: ({ 1: "BLOG", 2: "ANSWER", 3: "COLUMN" } as Record<number, string>)[lockedIdentityRef.current.articleType || 1] || "BLOG",
 			source: 2,
 			// 草稿还是发布
 			actionType: "post",
@@ -2776,7 +2798,37 @@ const ArticleEdit: FC<IProps> = props => {
 
 		isSavingArticleRef.current = true;
 		try {
-			const { status: successStatus } = (await saveArticleApi(newValues)) || {};
+			const usesEdition = Boolean(currentEditionId) || publication.mode === "NEW_EDITION";
+            if (usesEdition) {
+                if (!publication.editionName.trim()) { message.error("请填写版本名称"); isSavingArticleRef.current = false; return; }
+                if (publication.mode === "NEW_EDITION" && !/^[a-z0-9][a-z0-9-]{0,31}$/.test(publication.editionCode)) { message.error("请填写有效的版本编码"); isSavingArticleRef.current = false; return; }
+                setEditionBusy(true);
+                const response = await saveArticleEdition({ ...newValues, ...publication,
+                    publishMode: saveDraft ? "SAVE_DRAFT" : publication.mode,
+                    editionId: publication.mode === "NEW_EDITION" ? null : selectedEditionId,
+                    expectedPublishedDetailId: selectedEdition ? selectedEdition.publishedDetailId : legacyDetailIdRef.current,
+                    expectedDraftDetailId: selectedEdition?.draftDetailId ?? null,
+                    urlSlug: lockedIdentityRef.current.urlSlug || newValues.urlSlug
+                });
+                if (response.status?.code !== 0) throw new Error(response.status?.msg || "保存版本失败");
+                const saved = response.result!;
+                autoSave.current.cancel();
+                localRemove(draftKey);
+                draftBaselineSignatureRef.current = buildDraftSignature({ ...form, ...values, content: latestContent });
+                hasDraftChangesRef.current = false;
+                const refreshed = await listArticleEditions(articleId);
+                setEditions(refreshed.result || []);
+                setSelectedEditionId(saved.id);
+                setPublication({ ...publication, mode: "REVISE_EDITION" });
+                if (!currentEditionId || (!saveDraft && publication.setAsDefault)) {
+                    const latest = await getArticleApi(articleId);
+                    setCurrentEditionId((latest.result as any)?.readingContext?.currentEditionId);
+                }
+                if (!saveDraft) setIsOpenDrawerShow(false);
+                message.success(saveDraft ? "版本草稿已保存，线上正文保持原样" : "正式版本已发布");
+                return;
+            }
+            const { status: successStatus } = (await saveArticleApi({ ...newValues, urlSlug: lockedIdentityRef.current.urlSlug || newValues.urlSlug })) || {};
 			const { code, msg } = successStatus || {};
 			if (code === 0) {
 				message.success("成功");
@@ -2792,18 +2844,84 @@ const ArticleEdit: FC<IProps> = props => {
 			}
 		} catch (error) {
 			isSavingArticleRef.current = false;
-			throw error;
-		}
-	};
+			message.error(getApiErrorMessage(error, "保存失败"));
+        } finally {
+            isSavingArticleRef.current = false;
+            setEditionBusy(false);
+        }
+    };
 
-	// 数据请求，这是一个钩子，query, current, pageSize, search 有变化的时候就会自动触发
+    const refreshEditions = async () => {
+        const [list, article] = await Promise.all([listArticleEditions(articleId), getArticleApi(articleId)]);
+        if (list.status?.code !== 0 || article.status?.code !== 0) throw new Error("读取版本失败");
+        setEditions(list.result || []);
+        setCurrentEditionId((article.result as any)?.readingContext?.currentEditionId);
+    };
+    const selectEdition = async (id: string) => {
+        const load = async () => {
+            setEditionBusy(true);
+            try {
+                // Preserve the outgoing draft under its own target before changing editor contents.
+                autoSave.current.flush();
+                const response = await getArticleEdition(articleId, id);
+                if (response.status?.code !== 0) throw new Error(response.status?.msg || "加载失败");
+                const data = response.result;
+                const edition: ArticleEdition = data.editingEdition || editions.find(e => e.id === id)!;
+                const targetKey = `ARTICLE_DRAFT_${articleId}_EDITION_${id}`;
+                const local = localGet(targetKey);
+                const values = { ...form, title: data.title, shortTitle: data.shortTitle, summary: data.summary, cover: data.cover, content: data.content };
+                const apply = (next: MapItem) => {
+                    setSelectedEditionId(id);
+                    setPublication({ mode: "REVISE_EDITION", editionCode: edition.editionCode, editionName: edition.editionName, audienceTag: edition.audienceTag, guideTip: edition.guideTip, changeNote: edition.changeNote || "", setAsDefault: id === currentEditionId });
+                    setServerContent(next.content); contentRef.current = next.content;
+                    setProtectedFields(next); handleChange(next, false);
+                    draftBaselineSignatureRef.current = buildDraftSignature({ ...values, ...formRef.getFieldsValue(), content: values.content });
+                    hasDraftChangesRef.current = Boolean(local && next === local);
+                };
+                if (local && local.content !== data.content) {
+                    Modal.confirm({ title: "恢复这个版本的本地草稿？", content: "该草稿只属于所选版本。", okText: "恢复草稿", cancelText: "使用服务器正文", onOk: () => apply(local), onCancel: () => { localRemove(targetKey); apply(values); } });
+                } else apply(values);
+            } catch (error) { message.error(getApiErrorMessage(error, "加载版本失败")); }
+            finally { setEditionBusy(false); }
+        };
+        if (hasDraftChangesRef.current) Modal.confirm({ title: "切换编辑版本？", content: "当前修改会保留为本地草稿，切回时可恢复；尚未提交到服务器。", onOk: load });
+        else await load();
+    };
+    const saveEditionDraft = () => {
+        if (!currentEditionId && publication.mode !== "NEW_EDITION") {
+            setPublication({ ...publication, mode: "NEW_EDITION" }); setIsOpenDrawerShow(true);
+            message.info("先填写版本名称，再保存版本草稿"); return;
+        }
+        if (!publication.editionName.trim()) { setIsOpenDrawerShow(true); return; }
+        void handleSubmit(true);
+    };
+
+    // 数据请求，这是一个钩子，query, current, pageSize, search 有变化的时候就会自动触发
 	useEffect(() => {
 		const getArticle = async () => {
 			console.log("此时是否还有 ", articleId, status);
 			const { status: resultStatus, result } = await getArticleApi(articleId);
 			const { code } = resultStatus || {};
-			if (code === 0 && status === UpdateEnum.Edit) {
+			if (code === 0 && status === UpdateEnum.Edit && result) {
 				console.log("result", result);
+                lockedIdentityRef.current = { urlSlug: result?.urlSlug, status: result?.status, articleType: result?.articleType };
+                const reading = (result as any)?.readingContext;
+                legacyDetailIdRef.current = reading?.selectedDetailId;
+                const list = await listArticleEditions(articleId);
+                const available = list.result || [];
+                setEditions(available);
+                setCurrentEditionId(reading?.currentEditionId);
+                setSelectedEditionId(reading?.currentEditionId);
+                let initialEdition = available.find(e => e.id === reading?.currentEditionId);
+                if (initialEdition?.draftDetailId) {
+                    const draftResponse = await getArticleEdition(articleId, initialEdition.id);
+                    if (draftResponse.status?.code === 0) {
+                        Object.assign(result, draftResponse.result);
+                        initialEdition = draftResponse.result.editingEdition || initialEdition;
+                    }
+                }
+                if (initialEdition) setPublication({ mode: "REVISE_EDITION", editionCode: initialEdition.editionCode, editionName: initialEdition.editionName, audienceTag: initialEdition.audienceTag, guideTip: initialEdition.guideTip, changeNote: initialEdition.changeNote || "", setAsDefault: true });
+                editionLoadedRef.current = true;
 
 				// 如果 status 为编辑，就请求数据
 				// 设置文章内容，编辑器使用
@@ -2840,7 +2958,7 @@ const ArticleEdit: FC<IProps> = props => {
 				};
 
 				// 填充表单
-				formRef.setFieldsValue(serverFormValues);
+				setProtectedFields(serverFormValues);
 
 				// 保存的时候需要
 				const serverFormState = {
@@ -2866,10 +2984,12 @@ const ArticleEdit: FC<IProps> = props => {
 				hasDraftChangesRef.current = false;
 
 				// 检查草稿
-				const draft = localGet(draftKey);
+				const restoreKey = `ARTICLE_DRAFT_${articleId}_${reading?.currentEditionId ? `EDITION_${reading.currentEditionId}` : "LEGACY"}`;
+                const draft = localGet(restoreKey) || (!reading?.versioned ? localGet(`ARTICLE_DRAFT_${articleId}`) : null);
 				if (draft) {
 					if (isDraftSameAsServerArticle(draft, result || {})) {
-						localRemove(draftKey);
+						localRemove(restoreKey);
+                            if (!reading?.versioned) localRemove(`ARTICLE_DRAFT_${articleId}`);
 						return;
 					}
 
@@ -2883,7 +3003,7 @@ const ArticleEdit: FC<IProps> = props => {
 							hasDraftChangesRef.current = true;
 							setContent(draft.content);
 							setForm(prev => ({ ...prev, ...draft }));
-							formRef.setFieldsValue(draft);
+							setProtectedFields(draft);
 							if (draft.cover) {
 								let coverUrl = getCompleteUrl(draft.cover);
 								setCoverList([
@@ -2900,7 +3020,8 @@ const ArticleEdit: FC<IProps> = props => {
 						},
 						onCancel: () => {
 							hasDraftChangesRef.current = false;
-							localRemove(draftKey);
+							localRemove(restoreKey);
+                            if (!reading?.versioned) localRemove(`ARTICLE_DRAFT_${articleId}`);
 						}
 					});
 				}
@@ -2986,14 +3107,15 @@ const ArticleEdit: FC<IProps> = props => {
 							allowClear
 							maxLength={100}
 							placeholder="如 pai-smart-resume"
+                            disabled={Boolean(lockedIdentityRef.current.urlSlug)}
 							onChange={e => {
 								const urlSlug = normalizeUrlSlug(e.target.value);
-								formRef.setFieldsValue({ urlSlug });
+								setProtectedFields({ urlSlug });
 								handleChange({ urlSlug });
 							}}
 						/>
 					</Form.Item>
-					<Button loading={slugGenerating} onClick={() => handleGenerateUrlSlug()}>
+					<Button disabled={Boolean(lockedIdentityRef.current.urlSlug)} loading={slugGenerating} onClick={() => handleGenerateUrlSlug()}>
 						生成
 					</Button>
 				</Space.Compact>
@@ -3016,7 +3138,7 @@ const ArticleEdit: FC<IProps> = props => {
 					handleFormRefChange={handleFormRefChange}
 				/>
 			</Form.Item>
-			<Form.Item label="状态" name="status">
+			<Form.Item hidden={Boolean(currentEditionId) || publication.mode === "NEW_EDITION"} label="状态" name="status">
 				<Select
 					placeholder="请选择文章状态"
 					options={PushStatusList}
@@ -3026,7 +3148,8 @@ const ArticleEdit: FC<IProps> = props => {
 				/>
 			</Form.Item>
 			<Form.Item
-				label="阅读类型"
+				hidden={Boolean(currentEditionId) || publication.mode === "NEW_EDITION"}
+                label="阅读类型"
 				name="readType"
 				initialValue={defaultInitForm.readType}
 			>
@@ -3042,7 +3165,7 @@ const ArticleEdit: FC<IProps> = props => {
 			</Form.Item>
 			{selectedReadType === 4 && (
 				<>
-					<Form.Item label="支付方式" name="payWay" initialValue={defaultInitForm.payWay}>
+					<Form.Item hidden={Boolean(currentEditionId) || publication.mode === "NEW_EDITION"} label="支付方式" name="payWay" initialValue={defaultInitForm.payWay}>
 						<Radio.Group
 							options={PayWayList}
 							onChange={e => {
@@ -3051,7 +3174,8 @@ const ArticleEdit: FC<IProps> = props => {
 						/>
 					</Form.Item>
 					<Form.Item
-						label="付费金额"
+						hidden={Boolean(currentEditionId) || publication.mode === "NEW_EDITION"}
+                        label="付费金额"
 						name="payAmount"
 						initialValue={defaultInitForm.payAmount}
 						rules={
@@ -3082,7 +3206,7 @@ const ArticleEdit: FC<IProps> = props => {
 					</Form.Item>
 				</>
 			)}
-			<Form.Item name="categoryId" label="分类" rules={[{ required: true, message: "请选择一个分类" }]}>
+			<Form.Item hidden={Boolean(currentEditionId) || publication.mode === "NEW_EDITION"} name="categoryId" label="分类" rules={[{ required: true, message: "请选择一个分类" }]}>
 				<Radio.Group
 					className="custom-radio-group"
 					optionType="button"
@@ -3090,7 +3214,7 @@ const ArticleEdit: FC<IProps> = props => {
 					options={CategoryTypeList}
 				></Radio.Group>
 			</Form.Item>
-			<Form.Item label="标签" name="tagName" rules={[{ required: true, message: "请选择标签!" }]}>
+			<Form.Item hidden={Boolean(currentEditionId) || publication.mode === "NEW_EDITION"} label="标签" name="tagName" rules={[{ required: true, message: "请选择标签!" }]}>
 				{/*用下拉框做一个教程的选择 */}
 				<DebounceSelect
 					onChange={selectedValues => {
@@ -3122,7 +3246,11 @@ const ArticleEdit: FC<IProps> = props => {
 					handleSave={handleSaveOrUpdate}
 					goBack={goBack}
 				/>
-				<ContentInterWrap>
+				{articleId && <EditionToolbar editions={editions} selected={selectedEditionId} current={currentEditionId} busy={editionBusy}
+                    onSelect={selectEdition} onDraft={saveEditionDraft}
+                    onDefault={async id => { const res = await defaultArticleEdition(articleId, id); if (res.status?.code !== 0) throw new Error(res.status?.msg || "切换失败"); await refreshEditions(); message.success("默认版本已切换"); }}
+                    onWithdraw={async (id, fallback) => { const res = await withdrawArticleEdition(articleId, id, fallback); if (res.status?.code !== 0) throw new Error(res.status?.msg || "撤回失败"); await refreshEditions(); message.success("版本已撤回"); }} />}
+                <ContentInterWrap>
 					<div
 						ref={editorRootRef}
 						className="markdown-body"
@@ -3233,14 +3361,23 @@ const ArticleEdit: FC<IProps> = props => {
 							初始
 						</Button>
 						<Button onClick={resetFrom}>重置</Button>
-						<Button type="primary" onClick={handleSubmit}>
+						<Button type="primary" loading={editionBusy} onClick={() => handleSubmit(false)}>
 							{status === UpdateEnum.Edit ? "更新文章" : "确认保存"}
 						</Button>
 					</Space>
 				}
 			>
-				{drawerContent}
-			</Drawer>
+				{articleId && <EditionFields value={publication} versioned={Boolean(currentEditionId)} onChange={next => {
+                    if (next.mode === "NEW_EDITION" && publication.mode !== "NEW_EDITION") {
+                        next = { ...emptyPublication, mode: "NEW_EDITION", editionCode: `v${Math.max(1, ...editions.map(e => e.editionNo)) + 1}` };
+                    } else if (next.mode === "REVISE_EDITION" && selectedEdition && publication.mode !== "REVISE_EDITION") {
+                        next = { ...selectedEdition, mode: "REVISE_EDITION", changeNote: selectedEdition.changeNote || "", setAsDefault: selectedEdition.id === currentEditionId };
+                    }
+                    autoSave.current.flush(); setPublication(next);
+                }} />}
+                {articleId && publication.mode !== "LEGACY" && <Button style={{ marginBottom: 16 }} loading={editionBusy} onClick={saveEditionDraft}>保存草稿</Button>}
+                {drawerContent}
+            </Drawer>
 		</div>
 	);
 };
